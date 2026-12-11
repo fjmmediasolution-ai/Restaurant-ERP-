@@ -13,6 +13,7 @@
   <!-- Firebase SDK Libraries -->
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-database-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
 
   <style>
@@ -5273,7 +5274,7 @@
     </div>
   </div>
 
-  <!-- ONLINE PAYMENT MODAL (PLACED OUTSIDE AS CLEAN OVERLAY) -->
+  <!-- ONLINE PAYMENT MODAL -->
   <div id="onlinePaymentModal" class="modal-overlay">
     <div class="modal-box" style="width: 360px;">
       <div class="modal-header">
@@ -5284,6 +5285,38 @@
         <button class="btn-action" style="background: #00bf63; color: white; justify-content: center; padding: 10px;" onclick="completeSaleWithMethod('EasyPaisa')"><i class="fa-solid fa-wallet"></i> EasyPaisa Wallet</button>
         <button class="btn-action" style="background: #e61c24; color: white; justify-content: center; padding: 10px;" onclick="completeSaleWithMethod('JazzCash')"><i class="fa-solid fa-bolt"></i> JazzCash Account</button>
         <button class="btn-action" style="background: #2563eb; color: white; justify-content: center; padding: 10px;" onclick="completeSaleWithMethod('Raast / Bank')"><i class="fa-solid fa-building-columns"></i> Raast / Direct Bank</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MASTER ADMIN USER APPROVAL MODAL -->
+  <div id="userApprovalModal" class="modal-overlay">
+    <div class="modal-box" style="width: 680px; max-height: 85vh; display: flex; flex-direction: column;">
+      <div class="modal-header">
+        <h3><i class="fa-solid fa-user-shield" style="color: #ff6a00;"></i> Master Admin: User Approvals & Management</h3>
+        <i class="fa-solid fa-xmark modal-close" onclick="closeUserApprovalModal()"></i>
+      </div>
+      <div style="font-size: 11px; color: #64748b; margin-bottom: 10px;">
+        Only <strong>Admin Master</strong> can approve or reject newly registered staff accounts.
+      </div>
+      <div class="table-container" style="max-height: 400px; overflow-y: auto;">
+        <table class="dash-table" style="font-size: 11.5px;">
+          <thead>
+            <tr>
+              <th>Username</th>
+              <th>Email</th>
+              <th>Role</th>
+              <th>Status</th>
+              <th style="text-align: right;">Action</th>
+            </tr>
+          </thead>
+          <tbody id="userApprovalTableBody">
+            <!-- Dynamically populated via JS -->
+          </tbody>
+        </table>
+      </div>
+      <div class="modal-footer" style="margin-top: 10px;">
+        <button type="button" class="btn-action btn-dark" onclick="closeUserApprovalModal()">Close</button>
       </div>
     </div>
   </div>
@@ -5482,11 +5515,13 @@ const firebaseConfig = {
     // Firebase Start
     firebase.initializeApp(firebaseConfig);
     const db = firebase.database();
+    const firestore = firebase.firestore(); // Firestore Connection
 
-    // Firebase Tables / References
+    // Firebase Tables & Collections
     const chatRef = db.ref("chats");
     const ordersRef = db.ref("orders");
     const dealsRef = db.ref("deals");
+    const usersFirestore = firestore.collection("users"); // Firestore 'users' collection
     // ===========================================================
 
     const products = [
@@ -9917,23 +9952,15 @@ function checkout() {
         showToast("Demo data purged! Restaurant ready for fresh live billing.");
       }
     }
-    function manageUsersList() {
-      showToast("Users: Admin, Cashier, aur Kitchen display access permissions.");
-    }
-    function takeSystemBackup() {
-      showToast("Backup Success: Korvexa database auto-backup completed!");
-    }
-   
-    // =========================================================
-    // AUTHENTICATION CONTROLLER (LOGIN, REGISTER, FORGOT, EYE)
-    // =========================================================
-
-    // Default registered users list
+    
+// Default AdminMaster User Setup
     const defaultAuthUsers = [
       {
         username: "admin",
         email: "admin@korvexa.com",
-        password: "admin"
+        password: "admin",
+        role: "adminmaster",
+        status: "approved"
       }
     ];
 
@@ -9945,6 +9972,279 @@ function checkout() {
       }
       return JSON.parse(stored);
     }
+
+    // 1. REGISTRATION WITH FIRESTORE & PENDING APPROVAL
+    function handleRegisterSubmit(e) {
+      e.preventDefault();
+      const username = document.getElementById("regUsername").value.trim().toLowerCase();
+      const email = document.getElementById("regEmail").value.trim().toLowerCase();
+      const pass = document.getElementById("regPassword").value;
+      const confirmPass = document.getElementById("regConfirmPassword").value;
+
+      if (pass.length < 5) {
+        showToast("Password must be at least 5 characters long!");
+        return;
+      }
+      if (pass !== confirmPass) {
+        showToast("Passwords do not match!");
+        return;
+      }
+
+      let localUsers = getRegisteredUsers();
+      if (localUsers.some(u => u.username === username || u.email === email)) {
+        showToast("This username or email is already registered!");
+        return;
+      }
+
+      // Naya user hamesha 'pending' hoga aur role 'staff' hoga
+      const newUser = {
+        username: username,
+        email: email,
+        password: pass,
+        role: "staff",
+        status: "pending", // Waiting for adminmaster approval
+        createdAt: new Date().toISOString()
+      };
+
+      // 1. LocalStorage update
+      localUsers.push(newUser);
+      localStorage.setItem("korvexa_users", JSON.stringify(localUsers));
+
+      // 2. Automatic Firestore 'users' collection mein data save karna
+      try {
+        usersFirestore.doc(username).set({
+          username: username,
+          email: email,
+          password: pass,
+          role: "staff",
+          status: "pending",
+          createdAt: firebase.firestore.FieldValue.serverTimestamp()
+        }).then(() => {
+          console.log("User successfully saved to Firestore 'users' collection!");
+        }).catch((err) => {
+          console.warn("Firestore write notice:", err);
+        });
+      } catch (err) {
+        console.warn("Firestore error:", err);
+      }
+
+      // Realtime Database mein bhi backup
+      try {
+        db.ref("system_users/" + username.replace(/[.#$[\]]/g, "_")).set(newUser);
+      } catch(e) {}
+
+      // 3. English Notification
+      showToast("Registration submitted successfully! Your account is currently pending Master Admin approval.");
+
+      document.getElementById("registerForm").reset();
+      showAuthView("login");
+      document.getElementById("loginIdentifier").value = username;
+      document.getElementById("loginPassword").value = "";
+    }
+
+    // 2. LOGIN WITH APPROVAL STATUS CHECK
+    function handleLoginSubmit(e) {
+      e.preventDefault();
+      const identifier = document.getElementById("loginIdentifier").value.trim().toLowerCase();
+      const pass = document.getElementById("loginPassword").value;
+      const remember = document.getElementById("rememberMeCheckbox").checked;
+
+      let localUsers = getRegisteredUsers();
+      let user = localUsers.find(u => 
+        (u.username === identifier || (u.email && u.email.toLowerCase() === identifier)) && 
+        u.password === pass
+      );
+
+      // Default Admin Master fallback
+      if (!user && identifier === "admin" && pass === "admin") {
+        user = { username: "admin", email: "admin@korvexa.com", role: "adminmaster", status: "approved" };
+      }
+
+      if (user) {
+        verifyAndCompleteLogin(user, remember);
+        return;
+      }
+
+      // Check in Firestore if not in local
+      usersFirestore.doc(identifier).get().then((doc) => {
+        if (doc.exists) {
+          const cloudUser = doc.data();
+          if (cloudUser.password === pass) {
+            verifyAndCompleteLogin(cloudUser, remember);
+            return;
+          }
+        }
+        showToast("Invalid Email/Username or Password! Please check again.");
+      }).catch(() => {
+        showToast("Invalid Email/Username or Password! Please check again.");
+      });
+    }
+
+    // Helper: Check Approval Status Before Login
+    function verifyAndCompleteLogin(user, remember) {
+      // 1. Agar Status Pending hai to Rok dein
+      if (user.status === "pending" && user.role !== "adminmaster") {
+        showToast("Access Denied: Your account is pending Master Admin approval. Please contact administrator.");
+        return;
+      }
+
+      // 2. Agar Status Rejected hai to Rok dein
+      if (user.status === "rejected") {
+        showToast("Access Denied: Your registration request has been rejected by Master Admin.");
+        return;
+      }
+
+      // 3. Agar Approved hai to Login karwa dein
+      const sessionData = {
+        username: user.username,
+        email: user.email || `${user.username}@korvexa.com`,
+        role: user.role || "staff",
+        status: user.status || "approved",
+        loginTime: new Date().toISOString()
+      };
+
+      if (remember) {
+        localStorage.setItem("korvexa_current_session", JSON.stringify(sessionData));
+      } else {
+        sessionStorage.setItem("korvexa_current_session", JSON.stringify(sessionData));
+      }
+
+      document.getElementById("authOverlay").classList.add("hidden");
+
+      const isAdminMaster = (user.role === "adminmaster" || user.username === "admin");
+      const roleBadge = isAdminMaster ? "👑 Admin Master" : "Staff Member";
+      showToast(`Welcome back, ${user.username}! Logged in as ${roleBadge}.`);
+
+      const profileSpan = document.querySelector(".user-profile span");
+      if (profileSpan) {
+        profileSpan.innerHTML = `${user.username} <small style="background:#ff6a00; color:white; padding:2px 6px; border-radius:4px; font-size:9px; margin-left:4px;">${isAdminMaster ? 'ADMIN MASTER' : 'STAFF'}</small> <i class="fa-solid fa-chevron-down" style="font-size: 9px; margin-left: 2px;"></i>`;
+      }
+    }
+
+    // 3. MASTER ADMIN APPROVAL UI & CONTROLLER
+    function manageUsersList() {
+      const currentSession = JSON.parse(localStorage.getItem("korvexa_current_session") || sessionStorage.getItem("korvexa_current_session") || "{}");
+
+      // Sirf adminmaster ko ijazat hai
+      if (currentSession.role !== "adminmaster" && currentSession.username !== "admin") {
+        showToast("Access Restricted: Only Admin Master can view and approve users!");
+        return;
+      }
+
+      renderUserApprovalTable();
+      document.getElementById("userApprovalModal").classList.add("active");
+    }
+
+    function closeUserApprovalModal() {
+      document.getElementById("userApprovalModal").classList.remove("active");
+    }
+
+    function renderUserApprovalTable() {
+      const tbody = document.getElementById("userApprovalTableBody");
+      if (!tbody) return;
+      tbody.innerHTML = "";
+
+      let users = getRegisteredUsers();
+
+      if (users.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: #94a3b8; padding: 20px;">No registered users found.</td></tr>`;
+        return;
+      }
+
+      users.forEach((u) => {
+        const isMaster = (u.username === "admin" || u.role === "adminmaster");
+        let statusBadge = "";
+        if (u.status === "approved") {
+          statusBadge = `<span class="badge-status badge-served"><i class="fa-solid fa-check"></i> Approved</span>`;
+        } else if (u.status === "rejected") {
+          statusBadge = `<span class="badge-status badge-cooking" style="background: #fee2e2; color: #dc2626;"><i class="fa-solid fa-xmark"></i> Rejected</span>`;
+        } else {
+          statusBadge = `<span class="badge-status badge-cooking" style="background: #fef3c7; color: #d97706;"><i class="fa-solid fa-clock"></i> Pending Approval</span>`;
+        }
+
+        let actionBtns = "";
+        if (isMaster) {
+          actionBtns = `<span style="font-size: 10px; color: #ff6a00; font-weight: bold;">Super Admin (Permanent)</span>`;
+        } else if (u.status === "pending") {
+          actionBtns = `
+            <button class="btn-action btn-orange" style="display: inline-flex; padding: 3px 8px; font-size: 10px; background: #10b981;" onclick="approveUser('${u.username}')">
+              <i class="fa-solid fa-check"></i> Approve
+            </button>
+            <button class="btn-action btn-dark" style="display: inline-flex; padding: 3px 8px; font-size: 10px; background: #ef4444;" onclick="rejectUser('${u.username}')">
+              <i class="fa-solid fa-xmark"></i> Reject
+            </button>
+          `;
+        } else if (u.status === "approved") {
+          actionBtns = `
+            <button class="action-icon-btn" title="Revoke/Reject" onclick="rejectUser('${u.username}')">
+              <i class="fa-solid fa-ban" style="color: #ef4444;"></i> Revoke
+            </button>
+          `;
+        } else {
+          actionBtns = `
+            <button class="action-icon-btn" title="Re-Approve" onclick="approveUser('${u.username}')">
+              <i class="fa-solid fa-check" style="color: #10b981;"></i> Re-Approve
+            </button>
+          `;
+        }
+
+        tbody.innerHTML += `
+          <tr>
+            <td><strong>${u.username}</strong></td>
+            <td>${u.email}</td>
+            <td><span class="badge-order-type">${u.role || 'staff'}</span></td>
+            <td>${statusBadge}</td>
+            <td style="text-align: right; white-space: nowrap;">${actionBtns}</td>
+          </tr>
+        `;
+      });
+    }
+
+    // Approve User Function
+    function approveUser(username) {
+      let users = getRegisteredUsers();
+      let target = users.find(u => u.username === username);
+      if (target) {
+        target.status = "approved";
+        localStorage.setItem("korvexa_users", JSON.stringify(users));
+
+        // Firestore mein status update
+        try {
+          usersFirestore.doc(username).update({ status: "approved" });
+        } catch(e) {}
+
+        renderUserApprovalTable();
+        showToast(`User '${username}' has been successfully approved! They can now login.`);
+      }
+    }
+
+    // Reject User Function
+    function rejectUser(username) {
+      let users = getRegisteredUsers();
+      let target = users.find(u => u.username === username);
+      if (target) {
+        target.status = "rejected";
+        localStorage.setItem("korvexa_users", JSON.stringify(users));
+        
+        try {
+          usersFirestore.doc(username).update({ status: "rejected" });
+        } catch(e) {}
+
+        renderUserApprovalTable();
+        showToast(`User '${username}' registration has been rejected.`);
+      }
+    }
+
+
+    function takeSystemBackup() {
+      showToast("Backup Success: Korvexa database auto-backup completed!");
+    }
+   
+    // =========================================================
+    // AUTHENTICATION CONTROLLER (LOGIN, REGISTER, FORGOT, EYE)
+    // =========================================================
+
+    
 
     // Switch between Login, Register, Forgot Password
     function showAuthView(view) {
